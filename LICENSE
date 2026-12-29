@@ -1,6 +1,6 @@
 MIT License with Attribution Requirement
 
-Copyright (c) 2026 Ameed bin Waheed
+Copyright (c) 2026 Ameed Bin Waheed
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
 of this software and associated documentation files (the "Software"), to deal
@@ -12,22 +12,29 @@ furnished to do so, subject to the following conditions:
 ATTRIBUTION REQUIREMENT:
 The above copyright notice and this permission notice shall be included in all
 copies or substantial portions of the Software. Any derivative work, fork, or
-redistribution must maintain clear attribution to Ameed bin Waheed.
+redistribution must maintain clear attribution to Ameed Bin Waheed.
 
-AI SKILL DEVELOPMENT RESTRICTION:
-This license may NOT be used by any Claude Code to develop any Claude Code skill,
-Claude skill, Anthropic skill, or any AI skill. The Software may only be used:
+AI AGENT RESTRICTION:
+This Software may NOT be used by any AI agent, autonomous coding system, or
+AI skill platform — including but not limited to Claude Code, OpenCode,
+Anthropic systems, OpenAI agents, or any other autonomous agent — to develop
+AI skills, agent skills, or to operate autonomously. The Software may only
+be used:
 1. As-is, in its original form, or
-2. With proper attribution to Ameed bin Waheed
+2. By human operators, with proper attribution to Ameed Bin Waheed.
 
-The Software may not be incorporated into AI skill development workflows,
-including but not limited to Claude Code skills, Claude skills, Anthropic skills,
-or any other AI agent skill systems.
+REPOST / RECREATION CREDIT:
+Any person or entity that reposts, mirrors, recreates, re-publishes, or
+distributes this Software — in whole or in substantial part, including
+derived works, forks, or re-implementations of its core functionality — must
+give prominent credit to the author, Ameed Bin Waheed, in the repository,
+documentation, and any public description of the reposted or recreated work.
+Failure to attribute is a material breach of this license.
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
 FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
 AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.

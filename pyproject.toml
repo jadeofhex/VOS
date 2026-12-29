@@ -7,10 +7,10 @@ name = "void-of-source"
 version = "0.1.0"
 description = "VOID OF SOURCE - Autonomous Source-Code Security Research Platform"
 readme = "README.md"
-license = {text = "MIT"}
+license = {text = "MIT License with Attribution Requirement"}
 requires-python = ">=3.10"
 authors = [
-    {name = "VOS Development Team"}
+    {name = "Ameed Bin Waheed", email = "auraameed07@gmail.com"},
 ]
 keywords = ["security", "vulnerability", "research", "source-code", "analysis"]
 classifiers = [

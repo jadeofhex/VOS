@@ -1,18 +1,23 @@
 <div align="center">
 
-# 🛡️ VOS - Void of Source
+# 🛡️ VOID OF SOURCE
 
-**Advanced AI-Powered Security Testing & Vulnerability Analysis Platform**
+### Autonomous Source-Code Security Research Platform
 
-[![Python 3.8+](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/downloads/)
-[![Tests](https://img.shields.io/badge/tests-42%20passed-brightgreen.svg)]()
-[![CVEs](https://img.shields.io/badge/CVEs-454K+-orange.svg)]()
-[![Exploits](https://img.shields.io/badge/exploits-45K+-red.svg)]()
-[![License](https://img.shields.io/badge/license-Proprietary-lightgrey.svg)]()
+[![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/downloads/)
+[![Tests](https://img.shields.io/badge/tests-177%20passed-brightgreen.svg)]()
+[![CVE Knowledge Base](https://img.shields.io/badge/CVE%20KB-454%2C398-orange.svg)]()
+[![Exploits](https://img.shields.io/badge/exploits-45%2C869-red.svg)]()
+[![License](https://img.shields.io/badge/license-MIT%20%2B%20Attribution-lightgrey.svg)](LICENSE)
+[![Repo](https://img.shields.io/badge/repo-jadeofhex%2FVOS-black.svg?logo=github)](https://github.com/jadeofhex/VOS)
 
-*Automated vulnerability discovery, exploitation, and security testing — from source to confirmed exploit*
+**From source to confirmed exploit** — autonomous vulnerability discovery, exploitation, and verification with real execution evidence.
 
-[Features](#-features) • [Quick Start](#-quick-start) • [Architecture](#-architecture) • [Knowledge Base](#-knowledge-base) • [Examples](#-examples)
+[Workflow](#-workflow) • [Installation](#-installation) • [Usage](#-usage) • [Architecture](#-architecture) • [License](#-license)
+
+<img src="assets/demo-workflow.gif" alt="VOS workflow demo — real command output" width="100%">
+
+<sub>▲ Real terminal output: command discovery → knowledge-base status → live OSV.dev dependency scan → god-mode entry point</sub>
 
 </div>
 
@@ -20,307 +25,120 @@
 
 ## ✨ Features
 
-### 🤖 Intelligent Agents
-- **Runtime Testing Agent** - Automated vulnerability discovery and exploitation against live applications
-- **Exploit Crafting Agent** - AI-powered exploit development and attack chain planning
-- **Research Agent** - Security research and hypothesis generation
-- **Validation Agent** - Vulnerability verification and impact assessment
+**Autonomous engagement (God Mode)** — one command drives the entire pipeline: recon → static analysis → knowledge-base matching (CVE + local ML + OSV) → LLM exploit reasoning → zero-day synthesis → dynamic confirmation → false-positive adjudication → attack-chain assembly → reporting.
 
-### 📚 Massive Knowledge Base
-- **454,398 CVEs** - Complete CVE database (1999-2027)
-- **985 CWEs** - Comprehensive weakness classifications
-- **45,869 Exploits** - Exploit-DB integration with CVE mapping
-- **Real-time Updates** - Automated knowledge base builder
+**Real dynamic confirmation** — findings are confirmed by *executing* exploits, not pattern-matching: purpose-built PoC harnesses are compiled against the target's own code and run in a sandbox; verdicts are parsed from machine-readable markers. Every lead leaves through one of three doors — `CONFIRMED`, `DISMISSED`, or `UNTESTED` — and a dismissal still carries its proof.
 
-### 🔧 Multi-Protocol Testing
-- **HTTP/HTTPS** - REST API, GraphQL, web applications
-- **CLI** - Command-line interface testing
-- **gRPC** - gRPC service testing
-- **WebSocket** - Real-time communication testing
-- **Database** - SQL injection and database security testing
+**Zero-day synthesis** — the LLM exploit reasoner crafts novel exploit variants; working artifacts persist under `reports/poc/<investigation>/zeroday/` with per-variant technique docs, execution records, an index, and a machine-readable bundle.
 
-### 🎯 Advanced Capabilities
-- **Attack Chain Planning** - Multi-step vulnerability chaining
-- **Vulnerability Crafting** - Discover new vulnerability patterns
-- **Live Orchestration** - Real-time agent coordination with Rich UI
-- **Docker Isolation** - Sandboxed security testing
-- **LLM Integration** - Multi-provider support (OpenRouter, Anthropic, OpenAI, NVIDIA, Groq)
+**Knowledge base + local ML** — 454,398 CVEs, 45,869 exploits, 985 CWEs, 5,894 CVE↔exploit links; instant local type/severity/exploitability classifiers (scikit-learn, CPU-only, no LLM required).
+
+**OSV.dev dependency scanning** — lock-file-aware advisory scans (Cargo.lock, requirements.txt, go.mod, package-lock.json) against crates.io, PyPI, Go, and npm advisories with exact-version matching.
+
+**Hostile-backend dynamic probing** — automatic endpoint-seam discovery in target source, a mock adversarial backend, a payload matrix (terminal-injection, unbounded-body, type-confusion, malformed-binary, extreme numerics), and byte-level classification of how the target handles each attack family.
+
+**Attack-chain assembly** — kill-chain role classification across confirmed findings plus evidence-gap analysis.
+
+**Multi-provider LLM router** — NVIDIA NIM, Groq, OpenRouter, Anthropic, OpenAI, and local Ollama, with automatic fallback.
 
 ---
 
-## 🚀 Quick Start
+## 🔄 Workflow
 
-### Installation
+```mermaid
+flowchart LR
+    A[Recon] --> B[Static Analysis]
+    B --> C["KB Matching<br/>CVE + ML + OSV"]
+    C --> D["Exploit Dev<br/>LLM reasoning"]
+    D --> E["Dynamic Confirmation<br/>real execution"]
+    E --> F["FP Review<br/>prosecutor / defender debate"]
+    F --> G[Attack Chains]
+    G --> H[Report]
+```
+
+Every phase does real work. The confirmation phase compiles and executes PoC harnesses against the target's own code paths; the FP-review phase re-adjudicates severity with an LLM prosecutor/defender/arbiter debate; dismissed leads keep their disproof as evidence.
+
+---
+
+## 📦 Installation
+
+Verified on Linux with Python 3.10+:
+
+<img src="assets/demo-install.gif" alt="VOS installation demo — real output" width="100%">
+
+<sub>▲ Real output: editable install of `void-of-source` followed by a working `vos` CLI</sub>
 
 ```bash
-# Clone the repository
 git clone https://github.com/jadeofhex/VOS.git
 cd VOS
-
-# Create virtual environment
-python3 -m venv venv
-source venv/bin/activate
-
-# Install dependencies
+python3 -m venv .venv
+source .venv/bin/activate
 pip install -e .
+
+vos version     # sanity check
+vos init        # create the database
+vos doctor      # system health + configuration
 ```
 
-### Configuration
+Optional developer tooling:
 
 ```bash
-# Copy environment template
-cp .env.example .env
-
-# Edit with your API keys
-nano .env
+pip install -e ".[dev]"   # pytest, ruff, mypy, black
 ```
 
-**Required Configuration:**
-```bash
-# LLM Provider (choose one)
-OPENROUTER_API_KEY=your_key_here
-# or
-ANTHROPIC_API_KEY=your_key_here
-# or
-OPENAI_API_KEY=your_key_here
+**LLM providers** — configure keys with `vos models configure` (keys are stored in `~/.vos/.env`, never in the repository). **Knowledge base** — the CVE corpus is a local asset; `vos knowledge train` builds the ML classifiers from it (CPU-only).
 
-# Database (default: SQLite)
-VOS_DATABASE_URL=sqlite:///~/.vos/vos.db
-```
+---
 
-### Build Knowledge Base (Optional)
+## 🚀 Usage — working commands
 
-```bash
-# Download sources (6GB, ~10 minutes)
-python3 vos/knowledge/vulnerability_kb_builder.py
+| Command | What it does |
+|---|---|
+| `vos god <target> --name <n> --scan standard` | Full autonomous engagement, end to end |
+| `vos god <target> --no-docker` | Same engagement without container targets |
+| `vos analyze <repo>` | Static security analysis of a repository |
+| `vos probe <repo> -c "<cmd>" -m terminal_injection` | Hostile-backend dynamic probe (repeatable `-c`/`-m`) |
+| `vos knowledge status` | Knowledge-base + trained-model status |
+| `vos knowledge osv <path>` | OSV.dev advisory scan of dependency lock files |
+| `vos knowledge train` | Train the local ML classifiers |
+| `vos knowledge classify "<text>"` | Instant ML classification (no LLM) |
+| `vos knowledge search "<query>"` | CVE + exploit knowledge-base search |
+| `vos models list` / `configure` / `test` | LLM provider management and connectivity tests |
+| `vos console` | Metasploit-style interactive console |
+| `vos doctor` | System health and configuration check |
+| `vos leads` / `findings` / `agents` | Engagement data management |
 
-# Build takes ~15 minutes, creates 964MB database
-# Includes: 454K CVEs, 985 CWEs, 45K exploits
-```
-
-### Run Tests
-
-```bash
-# Run all tests
-pytest tests/
-
-# Expected output: 42 passed
-```
+Every command accepts `--help`. Engagements write full reports (Markdown + JSON) under `reports/`.
 
 ---
 
 ## 🏗️ Architecture
 
 ```
-VOS/
-├── vos/
-│   ├── agents/           # Specialized security agents
-│   │   ├── runtime_tester.py      # Runtime testing agent
-│   │   ├── exploit_crafter.py     # Exploit development
-│   │   ├── specialized.py         # Research, validation, etc.
-│   │   └── live_orchestrator.py   # Real-time coordination
-│   ├── knowledge/        # Vulnerability knowledge base
-│   │   ├── vulnerabilities.py     # 48 curated vulnerability types
-│   │   ├── chaining.py            # Attack chain definitions
-│   │   ├── manager.py             # Knowledge manager API
-│   │   └── vulnerability_kb_builder.py  # KB builder
-│   ├── orchestrator/     # Swarm orchestration
-│   ├── llm/             # Multi-provider LLM integration
-│   ├── tools/           # Security testing tools
-│   └── cli/             # Command-line interface
-├── tests/               # Comprehensive test suite
-├── docs/               # Documentation
-└── knowledge_base/     # Generated knowledge base (gitignored)
+vos/
+├── cli/           Typer CLI + interactive console
+├── agents/        specialist agents — analysis, confirmation loop, zero-day
+│                  crafting, swarming, attack chains, hostile probing,
+│                  runtime & integrated testing
+├── orchestrator/  phase-graph engine + live orchestrator
+├── knowledge/     CVE database, ML trainer/scorer, dependency matcher,
+│                  OSV scanner, chaining
+├── llm/           multi-provider router with fallback
+└── god_mode.py    end-to-end engagement engine
 ```
 
----
-
-## 📊 Knowledge Base
-
-### Statistics
-
-| Metric | Count |
-|--------|-------|
-| **CVEs** | 454,398 |
-| **CWEs** | 985 |
-| **Exploits** | 45,869 |
-| **CVE-Exploit Mappings** | 5,894 |
-| **Database Size** | 964MB |
-
-### Severity Distribution
-
-```
-CRITICAL:  14,319  (3.2%)
-HIGH:      70,284  (15.5%)
-MEDIUM:    79,736  (17.5%)
-LOW:        9,728  (2.1%)
-UNKNOWN:  280,331  (61.7%)
-```
-
-### Top CWE Categories
-
-1. **CWE-79** - Cross-site Scripting (29,626 CVEs)
-2. **CWE-89** - SQL Injection (12,092 CVEs)
-3. **CWE-862** - Missing Authorization (11,137 CVEs)
-4. **CWE-22** - Path Traversal (6,369 CVEs)
-5. **CWE-352** - CSRF (5,829 CVEs)
-
-### Exploit Platforms
-
-- **PHP**: 22,470 exploits
-- **Windows**: 9,703 exploits
-- **Multiple**: 3,066 exploits
-- **Linux**: 2,893 exploits
-- **Hardware**: 1,649 exploits
-
----
-
-## 💡 Examples
-
-### Runtime Testing Agent
-
-```python
-from vos.agents.runtime_tester import RuntimeTestingAgent
-from vos.agents.base import AgentContext, AgentType
-
-# Create agent
-context = AgentContext(
-    investigation_id="inv-001",
-    task_id="task-001",
-    repository_path="/path/to/target"
-)
-
-agent = RuntimeTestingAgent(
-    agent_id="agent-001",
-    objective="Test web application for vulnerabilities",
-    context=context
-)
-
-# Run agent
-result = await agent.run()
-print(f"Found {len(result.output.get('confirmed_vulnerabilities', []))} vulnerabilities")
-```
-
-### Vulnerability Knowledge Base
-
-```python
-from vos.knowledge import VulnerabilityKnowledgeManager
-
-# Initialize manager
-kb = VulnerabilityKnowledgeManager()
-
-# Search vulnerabilities
-results = kb.search_vulnerabilities("SQL injection")
-for vuln in results:
-    print(f"{vuln.name}: {vuln.severity}")
-
-# Get exploit strategies
-strategies = kb.get_exploit_strategies("sql_injection")
-for strategy in strategies:
-    print(f"{strategy['name']}: {strategy['description']}")
-
-# Suggest attack chains
-chains = kb.suggest_attack_chains(["command_injection", "file_read"])
-for chain in chains:
-    print(f"Chain: {chain.name}")
-```
-
-### Exploit Crafting
-
-```python
-from vos.agents.exploit_crafter import ExploitCrafterAgent
-
-agent = ExploitCrafterAgent(
-    agent_id="crafter-001",
-    objective="Develop exploit for SQL injection",
-    context=context
-)
-
-# Analyze code for vulnerabilities
-findings = await agent.analyze_for_vulnerabilities(source_code)
-
-# Develop exploit
-exploit = await agent.develop_exploit("sql_injection", source_context)
-
-# Plan attack chain
-chain = await agent.plan_attack_chain(["sqli", "file_read", "rce"])
-```
-
----
-
-## 🔒 Security
-
-### Best Practices
-
-- ✅ All secrets stored in environment variables
-- ✅ No hardcoded API keys or credentials
-- ✅ Docker isolation for sandboxed testing
-- ✅ Rate limiting and resource constraints
-- ✅ Comprehensive audit logging
-
-### Configuration
-
-```bash
-# .env file (gitignored)
-OPENROUTER_API_KEY=sk-or-v1-xxxxx
-VOS_DATABASE_URL=sqlite:///~/.vos/vos.db
-VOS_ALLOW_EXTERNAL_CALLBACKS=false
-VOS_SANDBOX_MODE=true
-```
-
----
-
-## 🧪 Testing
-
-```bash
-# Run all tests
-pytest tests/
-
-# Run with coverage
-pytest tests/ --cov=vos --cov-report=html
-
-# Run specific test file
-pytest tests/unit/test_runtime_tester.py -v
-
-# Expected: 42 tests passed
-```
-
----
-
-## 📖 Documentation
-
-- [Architecture Guide](docs/ARCHITECTURE.md)
-- [Agent Development](docs/AGENTS.md)
-- [Knowledge Base API](docs/KNOWLEDGE_BASE.md)
-- [Deployment Guide](docs/DEPLOYMENT.md)
-
----
-
-## 🤝 Contributing
-
-This is a proprietary internal tool. For questions or issues, contact the development team.
+**177 tests** across the unit suites: detection upgrades, OSV scanner, hostile probe, confirmation agent, zero-day artifacts, and more.
 
 ---
 
 ## 📄 License
 
-Proprietary - Internal Use Only
+**MIT License with Attribution Requirement** — Copyright (c) 2026 **Ameed Bin Waheed**.
+
+Key terms: attribution must accompany all copies and derivatives; **no use by any AI agent or autonomous system**; and any repost, mirror, or recreation — in whole or substantial part — must prominently credit the author. Note: the attribution and AI-agent clauses make this a non-OSI-compatible MIT derivative. Full text: [LICENSE](LICENSE).
 
 ---
 
-## 🙏 Acknowledgments
+## 👤 Author
 
-- [CVE Project](https://cve.mitre.org/) - Common Vulnerabilities and Exposures
-- [MITRE CWE](https://cwe.mitre.org/) - Common Weakness Enumeration
-- [Exploit-DB](https://www.exploit-db.com/) - Exploit Database
-- [OWASP](https://owasp.org/) - Open Web Application Security Project
-
----
-
-<div align="center">
-
-**Built with ❤️ for security researchers**
-
-[Report Bug](https://github.com/jadeofhex/VOS/issues) • [Request Feature](https://github.com/jadeofhex/VOS/issues)
-
-</div>
+**Ameed Bin Waheed** — [github.com/jadeofhex](https://github.com/jadeofhex)
