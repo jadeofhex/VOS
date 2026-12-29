@@ -1,0 +1,92 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments
+venv/
+ENV/
+env/
+.venv
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+
+# Testing
+.pytest_cache/
+.coverage
+htmlcov/
+.hypothesis/
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# VOS data
+.vos/
+~/.vos/
+
+# Logs
+*.log
+
+# Environment
+.env
+.env.local
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Rust
+target/
+**/*.rs.bk
+Cargo.lock
+
+# Node
+node_modules/
+npm-debug.log*
+# Knowledge base (large, generated)
+knowledge_base/sources/
+knowledge_base/output/
+*.db
+*.db-wal
+*.db-shm
+
+# Temporary files
+*.tmp
+*.bak
+*~
+
+# Demo and test artifacts
+demo_*.py
+*_DEMO.*
+*_demo.*
+
+# Build artifacts
+*.egg-info/
+dist/
+build/
+
+# Engagement reports (regenerated on demand by god mode; never publish)
+reports/
