@@ -52,6 +52,14 @@ class GodModeConfig:
     enable_rl: bool = True
     enable_kg: bool = True
     enable_ml: bool = True
+    # Autonomous internet research phase (NVD + public PoC hunting).
+    enable_research: bool = False
+    # Zero-day synthesis. None = follow the scan type (deep scans synthesize,
+    # standard/quick do not — the historical CLI semantics). An explicit
+    # True/False (console guided setup) always wins, in both directions.
+    enable_zero_day: Optional[bool] = None
+    # Total per-engagement research budget in seconds (split across findings).
+    research_timeout: float = 150.0
 
 
 @dataclass
@@ -68,6 +76,24 @@ class EngagementResult:
 def _slugify(text: Any, fallback: str) -> str:
     slug = re.sub(r"[^a-z0-9]+", "-", str(text or "").lower()).strip("-")[:60]
     return slug or fallback
+
+
+def select_graph_kind(scan_type: str, config: "GodModeConfig") -> str:
+    """Decide which engagement graph a (scan_type, config) pair selects.
+
+    Returns ``quick`` / ``deep`` / ``standard``. Zero-day selection: an
+    explicit ``config.enable_zero_day`` (console guided setup) wins in both
+    directions; ``None`` follows the scan type — deep scans synthesize
+    zero-days, everything else keeps the historical CLI semantics.
+    """
+    zero_day_on = (
+        config.enable_zero_day
+        if config.enable_zero_day is not None
+        else scan_type == "deep"
+    )
+    if scan_type == "quick":
+        return "quick"
+    return "deep" if zero_day_on else "standard"
 
 
 def save_zero_day_artifacts(state: Any, poc_dir: Path) -> dict[str, Any]:
@@ -263,6 +289,17 @@ class VOSEngine:
         
         # State
         self._initialized = False
+        self._last_scan_type: str = "standard"
+        # Listeners registered by the console (or other UIs) for live phase
+        # output; attached to every fresh orchestrator in run_engagement.
+        self._node_listeners: list = []
+
+    def add_console_listener(self, listener):
+        """Register a node listener for live phase output on future runs."""
+        self._node_listeners.append(listener)
+        orchestrator = getattr(self, "orchestrator", None)
+        if orchestrator is not None:
+            orchestrator.add_node_listener(listener)
     
     def initialize(self):
         """Initialize all subsystems."""
@@ -419,14 +456,29 @@ class VOSEngine:
         self.orchestrator = GraphOrchestrator(
             max_concurrent=self.config.max_concurrent_agents,
         )
+        for listener in self._node_listeners:
+            self.orchestrator.add_node_listener(listener)
         
-        # Build the appropriate graph
-        if scan_type == "quick":
+        self._last_scan_type = scan_type
+
+        # Build the appropriate graph (selection rules: select_graph_kind)
+        graph_kind = select_graph_kind(scan_type, self.config)
+        if graph_kind == "quick":
             build_quick_scan(self.orchestrator)
-        elif scan_type == "deep":
-            build_deep_scan(self.orchestrator, target_name)
+        elif graph_kind == "deep":
+            build_deep_scan(
+                self.orchestrator,
+                target_name,
+                use_docker=self.config.use_docker,
+                use_research=self.config.enable_research,
+            )
         else:
-            build_standard_engagement(self.orchestrator, target_name, self.config.use_docker)
+            build_standard_engagement(
+                self.orchestrator,
+                target_name,
+                self.config.use_docker,
+                use_research=self.config.enable_research,
+            )
         
         # Register handlers
         self._register_handlers()
@@ -762,12 +814,71 @@ class VOSEngine:
             state.phase_results["kb_matching"] = summary
             return summary
         
+        async def web_research_handler(node, state: OrchestratorState):
+            """Autonomous internet research: NVD advisories + public PoC hunting."""
+            logger.info(f"[HANDLER] Web Research: {node.objective}")
+            summary: dict[str, Any] = {"status": "completed"}
+            try:
+                if not self.config.enable_research:
+                    summary["status"] = "skipped"
+                    state.phase_results["web_research"] = summary
+                    return summary
+
+                from vos.research.web_researcher import WebResearcher
+
+                researcher = WebResearcher(timeout=20.0)
+                research: dict[str, Any] = {}
+                poc_total = 0
+                per_finding_timeout = max(
+                    10.0, min(45.0, float(self.config.research_timeout) / 4)
+                )
+                candidates = [
+                    f for f in state.static_findings
+                    if f.get("related_cves")
+                    or str(f.get("severity", "")).lower() in ("critical", "high")
+                ]
+                for finding in candidates:
+                    fid = str(finding.get("id") or finding.get("vuln_id") or "?")
+                    try:
+                        bundle = await asyncio.wait_for(
+                            researcher.summarize_finding(finding),
+                            timeout=per_finding_timeout,
+                        )
+                    except Exception as res_exc:
+                        logger.debug(f"[HANDLER] Research failed for {fid}: {res_exc}")
+                        continue
+                    if bundle:
+                        research[fid] = bundle
+                        finding["research"] = bundle
+                        poc_total += len(bundle.get("poc_refs") or [])
+                state.metadata["research"] = research
+                summary.update({
+                    "researched": len(research),
+                    "poc_refs": poc_total,
+                    "candidates": len(candidates),
+                })
+                logger.info(
+                    f"[HANDLER] Web research: {len(research)}/{len(candidates)} "
+                    f"findings enriched, {poc_total} PoC references"
+                )
+            except Exception as e:
+                logger.warning(f"[HANDLER] Web research failed: {e}")
+                summary = {"status": "failed", "error": str(e)}
+            state.phase_results["web_research"] = summary
+            return summary
+        
         async def exploit_dev_handler(node, state: OrchestratorState):
             """Reason about findings, then prepare exploits + RL strategy pick."""
             logger.info(f"[HANDLER] Exploit Dev: {node.objective}")
             summary: dict[str, Any] = {"status": "completed"}
             try:
                 from vos.agents.integrated_tester import generate_exploit_for_vuln
+
+                ecosystem = (
+                    "solana"
+                    if state.metadata.get("recon", {}).get("is_solana")
+                    else "generic"
+                )
 
                 # --- Deep reasoning: make the engine "think" about each finding
                 # before we spend effort building an exploit for it. This is what
@@ -778,11 +889,6 @@ class VOSEngine:
                         hypotheses_by_finding,
                     )
 
-                    ecosystem = (
-                        "solana"
-                        if state.metadata.get("recon", {}).get("is_solana")
-                        else "generic"
-                    )
                     hypotheses, reasoning_summary = await reason_about_findings(
                         state.static_findings,
                         Path(state.target_path),
@@ -803,6 +909,30 @@ class VOSEngine:
                 except Exception as reason_exc:
                     logger.warning(f"[HANDLER] Exploit reasoning failed: {reason_exc}")
                     summary["reasoning"] = {"error": str(reason_exc)}
+
+                # --- Deep thinking: structured four-pass reasoning (hypothesize
+                # → evidence → adversarial critique → verdict) with persisted
+                # traces and expected-value triage. Skipped on quick scans to
+                # keep token spend minimal.
+                if self._last_scan_type != "quick":
+                    try:
+                        from vos.agents.deep_thinker import deep_think_batch
+
+                        traces, dt_summary = await deep_think_batch(
+                            state.static_findings,
+                            Path(state.target_path),
+                            ecosystem=ecosystem,
+                        )
+                        trace_by_id = {t.get("finding_id"): t for t in traces}
+                        for finding in state.static_findings:
+                            trace = trace_by_id.get(finding.get("id"))
+                            if trace:
+                                finding["deep_think"] = trace
+                        state.metadata.setdefault("reasoning_traces", []).extend(traces)
+                        summary["deep_think"] = dt_summary
+                    except Exception as dt_exc:
+                        logger.warning(f"[HANDLER] Deep thinking failed: {dt_exc}")
+                        summary["deep_think"] = {"error": str(dt_exc)}
 
                 prepared = 0
                 for finding in state.static_findings:
@@ -1530,6 +1660,18 @@ class VOSEngine:
                 except Exception as zd_exc:
                     logger.warning(f"[HANDLER] Zero-day artifact save failed: {zd_exc}")
 
+                # CVE-style advisories for novel (no-CVE-match) confirmed
+                # findings, plus a filing-ready CVE Request draft.
+                try:
+                    from vos.knowledge.advisories import generate_advisories
+
+                    adv_dir = report_dir / "advisories" / str(state.investigation_id)
+                    advisories = generate_advisories(state, adv_dir)
+                    if advisories:
+                        state.metadata["advisories"] = advisories
+                except Exception as adv_exc:
+                    logger.warning(f"[HANDLER] Advisory generation failed: {adv_exc}")
+
                 lines: list[str] = []
                 lines.append(f"# VOS God Mode Report — {state.target_name or safe_name}")
                 lines.append("")
@@ -1952,6 +2094,63 @@ class VOSEngine:
                             lines.extend(loc_lines)
                         lines.append("")
 
+                # Autonomous web research intelligence.
+                research = state.metadata.get("research") or {}
+                if research:
+                    lines.append("## Web Research Intelligence")
+                    lines.append("")
+                    poc_total = sum(
+                        len((info or {}).get("poc_refs") or [])
+                        for info in research.values()
+                    )
+                    lines.append(
+                        f"- Findings researched: {len(research)}; "
+                        f"public PoC references collected: {poc_total}"
+                    )
+                    for fid, info in list(research.items())[:10]:
+                        refs = (info or {}).get("poc_refs") or []
+                        for ref in refs[:3]:
+                            lines.append(
+                                f"- `{fid}`: [{str(ref.get('title', ''))[:70]}]"
+                                f"({ref.get('url', '')})"
+                            )
+                    lines.append("")
+
+                # Deep-reasoning traces (four-pass protocol verdicts).
+                traces = state.metadata.get("reasoning_traces") or []
+                if traces:
+                    lines.append("## Deep-Reasoning Traces")
+                    lines.append("")
+                    lines.append(
+                        "| Finding | Verdict | Severity | Confidence | Exploitability | Action |"
+                    )
+                    lines.append("|---|---|---|---|---|---|")
+                    for trace in traces:
+                        verdict = trace.get("verdict") or {}
+                        lines.append(
+                            f"| `{trace.get('finding_id', '?')}` "
+                            f"({trace.get('vuln_id', '?')}) | {verdict.get('verdict', '?')} | "
+                            f"{verdict.get('severity', '?')} | {verdict.get('confidence', '?')} | "
+                            f"{verdict.get('exploitability', '?')} | {verdict.get('action', '?')} |"
+                        )
+                    lines.append("")
+
+                # Novel-finding advisories (CVE-Request-ready).
+                advisories = state.metadata.get("advisories") or []
+                if advisories:
+                    lines.append("## Novel-Finding Advisories (CVE-Request-Ready)")
+                    lines.append("")
+                    for adv in advisories:
+                        lines.append(
+                            f"- **{adv.get('id')}** — {adv.get('title')} "
+                            f"({str(adv.get('severity', '?')).upper()}) — "
+                            f"`{adv.get('md_path', '')}`"
+                        )
+                    draft = state.metadata.get("advisory_draft")
+                    if draft:
+                        lines.append(f"- CVE Request draft: `{draft}`")
+                    lines.append("")
+
                 # Static findings table
                 lines.append("## Static Findings")
                 lines.append("")
@@ -2015,6 +2214,10 @@ class VOSEngine:
                     "static_findings": state.static_findings,
                     "attack_chains": getattr(state, "attack_chains", None) or [],
                     "zero_day_artifacts": state.metadata.get("zero_day_artifacts") or {},
+                    "advisories": state.metadata.get("advisories") or [],
+                    "advisory_draft": state.metadata.get("advisory_draft", ""),
+                    "research": state.metadata.get("research") or {},
+                    "reasoning_traces": state.metadata.get("reasoning_traces") or [],
                     "rl_stats": self.rl_engine.get_stats() if self.rl_engine else {},
                     "kg_stats": self.knowledge_graph.get_stats() if self.knowledge_graph else {},
                     "ml_stats": self.behavioral_analyzer.get_stats() if self.behavioral_analyzer else {},
@@ -2164,6 +2367,7 @@ class VOSEngine:
         self.orchestrator.register_handler("fp_review", fp_review_handler)
         self.orchestrator.register_handler("reporting", reporting_handler)
         self.orchestrator.register_handler("kb_matching", kb_matching_handler)
+        self.orchestrator.register_handler("web_research", web_research_handler)
         self.orchestrator.register_handler("zeroday_synthesis", zeroday_synthesis_handler)
     
     def get_stats(self) -> dict:

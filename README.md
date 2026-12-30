@@ -25,6 +25,8 @@
 
 ## ✨ Features
 
+**Console-first interface** — bare `vos` opens a Metasploit-style console: `/target` a repo, answer guided intensity (1–3) and yes/no capability prompts, and the engine runs with live phase output. No flag archaeology.
+
 **Autonomous engagement (God Mode)** — one command drives the entire pipeline: recon → static analysis → knowledge-base matching (CVE + local ML + OSV) → LLM exploit reasoning → zero-day synthesis → dynamic confirmation → false-positive adjudication → attack-chain assembly → reporting.
 
 **Real dynamic confirmation** — findings are confirmed by *executing* exploits, not pattern-matching: purpose-built PoC harnesses are compiled against the target's own code and run in a sandbox; verdicts are parsed from machine-readable markers. Every lead leaves through one of three doors — `CONFIRMED`, `DISMISSED`, or `UNTESTED` — and a dismissal still carries its proof.
@@ -90,7 +92,38 @@ pip install -e ".[dev]"   # pytest, ruff, mypy, black
 
 ---
 
-## 🚀 Usage — working commands
+## 🖥️ Console — the primary interface
+
+Just type `vos`. The Metasploit-style console opens; there are no command lines to memorize:
+
+<img src="assets/demo-console.gif" alt="VOS console demo — real captured session: /target, guided setup, live engagement" width="100%">
+
+<sub>▲ Real captured session: `/target` → guided intensity + capability prompts → live phase output → engagement summary → `/status`</sub>
+
+```text
+vos > /target /path/to/repo        # or: /target https://github.com/org/repo
+      Scan intensity?  [1] Quick  [2] Standard  [3] Deep   → 2
+      Docker sandbox? [y/N]  ·  Zero-day synthesis? [Y/n]  ·  Web research? [y/N]
+      Start engagement now? [Y/n] → y
+
+      ▶ recon running...   ✓ recon completed (3.2s)
+      ▶ static_analysis running...   ▶ kb_matching ...   ▶ exploit_dev ...
+
+      Engagement Complete — 7 static findings, 3 confirmed, 4 zero-day files
+
+vos > /findings 1                  # payload, evidence, PoC artifact paths
+vos > /research log4j rce          # autonomous internet PoC hunt
+vos > /exit
+```
+
+The leading `/` is optional. `/help` lists everything; `/status` shows phase
+timings and LLM token savings from the response cache.
+
+---
+
+## ⌨️ Non-interactive commands
+
+Every console capability is also a scriptable CLI command:
 
 | Command | What it does |
 |---|---|
@@ -104,7 +137,7 @@ pip install -e ".[dev]"   # pytest, ruff, mypy, black
 | `vos knowledge classify "<text>"` | Instant ML classification (no LLM) |
 | `vos knowledge search "<query>"` | CVE + exploit knowledge-base search |
 | `vos models list` / `configure` / `test` | LLM provider management and connectivity tests |
-| `vos console` | Metasploit-style interactive console |
+| `vos` (no args) / `vos console` | Metasploit-style interactive console (primary interface) |
 | `vos doctor` | System health and configuration check |
 | `vos leads` / `findings` / `agents` | Engagement data management |
 

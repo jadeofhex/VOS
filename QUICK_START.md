@@ -13,105 +13,87 @@ pip install -e .
 
 ## Starting VOS
 
-### Option 1: Use the Interactive CLI Launcher
+VOS is console-first: just type `vos` and the Metasploit-style interface
+opens. Set a target, answer the guided questions, and the engine runs —
+no flag archaeology, no multi-command pipelines.
 
 ```bash
-./vos-cli-interactive
+vos            # opens the interactive console (primary interface)
+vos --help     # non-interactive subcommands (god, analyze, probe, knowledge, models)
 ```
 
-### Option 2: Use Python Module
+## Console Workflow
 
-```bash
-python -m vos.cli.interactive
-```
+```text
+vos > /target /path/to/repo          # or a Git URL: /target https://github.com/org/repo
+      Recon: 128 files, 2.1 MB, Python (84%)
+      Scan intensity?
+        [1] Quick     — fast static triage, minimal tokens
+        [2] Standard  — full pipeline (default)
+        [3] Deep      — everything + zero-day synthesis
+      Choose: 2
+      Launch target in Docker sandbox? [y/N]: n
+      Zero-day synthesis? [Y/n]: y
+      Autonomous internet research? [y/N]: n
+      Start engagement now? [Y/n]: y
 
-### Option 3: Use vos command (for basic commands)
+      ▶ recon running...
+      ✓ recon completed (3.2s)
+      ▶ static_analysis running...
+      ... live phase output, then:
 
-```bash
-vos --help
-vos console
-```
+      Engagement Complete
+      Static findings: 7 | Confirmed vulns: 3 | Zero-day files: 4 ...
 
-## Interactive CLI Commands
-
-Once you start the interactive CLI, you'll see:
-
-```
-╔═══════════════════════════════════════════════════════════════╗
-║                                                               ║
-║   VOS - Void of Source                                        ║
-║   Autonomous Security Research Platform                       ║
-║                                                               ║
-║   Type /help for commands                                     ║
-║                                                               ║
-╚═══════════════════════════════════════════════════════════════╝
+vos > /findings 1                    # full detail: payload, evidence, PoC files
+vos > /exploit 1                     # attack scenario + execution evidence
+vos > /research log4j rce            # autonomous internet PoC hunt
+vos > /kb CVE-2021-44228             # knowledge base search
+vos > /status                        # phase timings + LLM token savings
+vos > /exit
 ```
 
 ### Available Commands
 
-#### `/target` - Start Testing a New Target
+| Command | What it does |
+|---|---|
+| `/target <repo>` | Set target (local path or Git URL) → recon → guided setup → auto-start |
+| `/scan [quick\|standard\|deep]` | Start engagement with current target/config |
+| `/status` | Phase progress, timings, LLM token savings |
+| `/findings [n]` | Confirmed findings (`/findings 1` for full detail) |
+| `/leads` | Leads from the investigation database |
+| `/exploit <n\|id>` | Exploit detail: method, payload, evidence, PoC artifacts |
+| `/research <query>` | Autonomous internet research (NVD + public PoC hunt) |
+| `/kb <query>` | CVE + exploit knowledge base search |
+| `/models [status]` | LLM provider overview + token savings |
+| `/options`, `/set <k> <v>` | Inspect/modify configuration |
+| `/help`, `/clear`, `/exit` | Console utilities |
 
-```bash
-# Test web application
-vos> /target web http://localhost:3000
-
-# Test source code
-vos> /target source /path/to/code
-
-# Test smart contract
-vos> /target smart-contract /path/to/contract.sol
-```
-
-#### `/reports` - View Previous Reports
-
-```bash
-# List all reports
-vos> /reports
-
-# View specific report
-vos> /reports <session_id>
-```
-
-#### `/sessions` - Resume Previous Sessions
-
-```bash
-# List all sessions
-vos> /sessions
-
-# Resume specific session
-vos> /sessions <session_id>
-```
-
-#### `/help` - Show Help
-
-```bash
-vos> /help
-```
-
-#### `/exit` - Exit CLI
-
-```bash
-vos> /exit
-```
+The leading `/` is optional: `target /repo` works the same as `/target /repo`.
 
 ## Basic Usage Examples
 
-### 1. Test a Web Application
+### 1. Scan a Local Repository
 
 ```bash
-# Start CLI
-./vos-cli-interactive
+vos
+vos > /target ~/my-project
+# Choose intensity, answer the yes/no options — the engagement starts automatically.
+```
 
-# In CLI:
-vos> /target web http://localhost:3000
+### 2. Scan a GitHub Repository
 
-# VOS will:
-# 1. Launch Docker container (if needed)
-# 2. Run static analysis
-# 3. Generate exploits
-# 4. Test dynamically
-# 5. Confirm vulnerabilities
-# 6. Generate report
+```bash
+vos > /target https://github.com/org/repo
+# VOS clones it to ~/.vos/repositories/<name>, then runs the guided setup.
+```
+
+### 3. Non-Interactive (scriptable)
+
+```bash
+vos god /path/to/repo --scan standard --no-docker
+vos analyze /path/to/repo
+vos probe /path/to/repo -c "orders list --json" -m terminal_injection
 ```
 
 ### 2. Analyze Source Code
@@ -315,7 +297,7 @@ knowledge_base/
 
 ### Quick Reference
 
-- **Start CLI:** `./vos-cli-interactive`
+- **Start VOS:** `vos` (opens the Metasploit-style console)
 - **Test web app:** `/target web <url>`
 - **Test source:** `/target source <path>`
 - **Test contract:** `/target smart-contract <path>`
@@ -395,4 +377,4 @@ VOS is ready for production use with:
 
 **VOS (Void of Source) - The Ultimate Autonomous Security Research Platform**
 
-**Quick Start:** `./vos-cli-interactive`
+**Quick Start:** `vos` (opens the interactive console)

@@ -531,7 +531,10 @@ class AISecurityAnalyzer(Agent):
         '.py', '.js', '.ts', '.jsx', '.tsx', '.java', '.php', '.rb',
         '.go', '.c', '.cpp', '.rs', '.mjs', '.cjs',
     }
-    MAX_FILES = 120
+    # Raised cap: full-repo coverage on 8GB-RAM hosts. Files >2MB, vendored
+    # and test dirs are skipped during discovery, and the pattern prefilter
+    # gates LLM spend — so breadth costs local CPU only, not tokens.
+    MAX_FILES = 400
 
     def _score_source_file(self, file_path: Path) -> int:
         """Lower score = higher priority for security analysis."""

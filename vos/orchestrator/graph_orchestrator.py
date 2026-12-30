@@ -236,6 +236,10 @@ class GraphOrchestrator:
             "nodes_retried": 0,
             "total_duration": 0.0,
         }
+
+        # Live observers (console progress, UI hooks). Listener errors never
+        # break graph execution.
+        self._node_listeners: list[Callable] = []
     
     # =========================================================================
     # Graph Construction
@@ -280,6 +284,25 @@ class GraphOrchestrator:
     def register_handler(self, node_id: str, handler: Callable):
         """Register an async handler function for a node."""
         self._handlers[node_id] = handler
+
+    def add_node_listener(self, listener: Callable):
+        """Register a callback fired on node status changes.
+
+        The listener receives ``(node_id, event, node)`` where event is one
+        of ``started`` / ``completed`` / ``failed``. Listener exceptions are
+        swallowed so a broken UI can never kill a run.
+        """
+        self._node_listeners.append(listener)
+
+    def _fire_node_listeners(self, node: "GraphNode", event: str):
+        for listener in list(self._node_listeners):
+            try:
+                listener(node.id, event, node)
+            except Exception:
+                logger.debug(
+                    f"[ORCHESTRATOR] node listener failed on {event}",
+                    exc_info=True,
+                )
     
     def _get_ready_nodes(self) -> list[str]:
         """Get nodes that are ready to execute (all dependencies satisfied)."""
@@ -426,6 +449,7 @@ class GraphOrchestrator:
                 node = self._nodes[node_id]
                 node.status = NodeStatus.RUNNING
                 node.started_at = time.time()
+                self._fire_node_listeners(node, "started")
                 tasks.append(self._execute_node(node_id))
             
             # Wait for batch to complete
@@ -442,11 +466,13 @@ class GraphOrchestrator:
                     node.error = str(result)
                     self._stats["nodes_failed"] += 1
                     logger.error(f"[ORCHESTRATOR] Node {node_id} failed: {result}")
+                    self._fire_node_listeners(node, "failed")
                 else:
                     node.status = NodeStatus.COMPLETED
                     node.result = result
                     self._stats["nodes_executed"] += 1
                     logger.info(f"[ORCHESTRATOR] Node {node_id} completed in {node.duration_seconds:.2f}s")
+                    self._fire_node_listeners(node, "completed")
             
             # Save checkpoint after each batch
             if self.checkpoint_dir:
@@ -574,6 +600,7 @@ def build_standard_engagement(
     orchestrator: GraphOrchestrator,
     target_name: str = "",
     use_docker: bool = True,
+    use_research: bool = False,
 ) -> GraphOrchestrator:
     """Build a standard security engagement graph.
     
@@ -604,7 +631,16 @@ def build_standard_engagement(
         "research",
         "CVE database matches + instant local ML assessment",
     )
-    
+
+    # Phase 2c (optional): Autonomous internet research
+    if use_research:
+        orchestrator.add_node(
+            "web_research",
+            "Autonomous Web Research",
+            "research",
+            "Internet research: NVD advisories + public PoC hunting",
+        )
+
     # Phase 3: Exploit Development
     orchestrator.add_node(
         "exploit_dev",
@@ -650,7 +686,11 @@ def build_standard_engagement(
         # Edges
         orchestrator.add_edge("recon", "static_analysis")
         orchestrator.add_edge("static_analysis", "kb_matching")
-        orchestrator.add_edge("kb_matching", "exploit_dev")
+        if use_research:
+            orchestrator.add_edge("kb_matching", "web_research")
+            orchestrator.add_edge("web_research", "exploit_dev")
+        else:
+            orchestrator.add_edge("kb_matching", "exploit_dev")
         orchestrator.add_edge("exploit_dev", "docker_launch")
         orchestrator.add_edge("docker_launch", "dynamic_test")
         orchestrator.add_edge("dynamic_test", "validation")
@@ -667,7 +707,11 @@ def build_standard_engagement(
         )
         orchestrator.add_edge("recon", "static_analysis")
         orchestrator.add_edge("static_analysis", "kb_matching")
-        orchestrator.add_edge("kb_matching", "exploit_dev")
+        if use_research:
+            orchestrator.add_edge("kb_matching", "web_research")
+            orchestrator.add_edge("web_research", "exploit_dev")
+        else:
+            orchestrator.add_edge("kb_matching", "exploit_dev")
         orchestrator.add_edge("exploit_dev", "fp_review")
     
     # Phase 7: Reporting (always runs)
@@ -713,21 +757,26 @@ def build_quick_scan(
 def build_deep_scan(
     orchestrator: GraphOrchestrator,
     target_name: str = "",
+    use_docker: bool = True,
+    use_research: bool = False,
 ) -> GraphOrchestrator:
     """Build a deep scan graph with zero-day synthesis.
-    
-    Graph:
-        recon ──▶ static_analysis ──▶ kb_matching ──▶ exploit_dev ──▶ zeroday_synthesis ──▶ docker_launch ──▶ dynamic_test ──▶ validation ──▶ fp_review ──▶ reporting
+
+    With Docker (default):
+        recon ──▶ static_analysis ──▶ kb_matching ──▶ [web_research] ──▶ exploit_dev
+              ──▶ zeroday_synthesis ──▶ docker_launch ──▶ dynamic_test ──▶ validation
+              ──▶ fp_review ──▶ reporting
+
+    Without Docker (use_docker=False) the container phases are skipped —
+    zero-day synthesis feeds straight into FP review, mirroring the
+    standard engagement's no-Docker wiring.
     """
-    
+
     orchestrator.add_node("recon", "Deep Reconnaissance", "research", "Comprehensive attack surface mapping")
     orchestrator.add_node("static_analysis", "Deep Static Analysis", "language", "Thorough code analysis")
     orchestrator.add_node("kb_matching", "Knowledge Base Matching", "research", "Match against 454K+ CVEs")
     orchestrator.add_node("exploit_dev", "Exploit Development", "exploit_chains", "Develop exploits")
     orchestrator.add_node("zeroday_synthesis", "Zero-Day Synthesis", "exploit_chains", "Synthesize novel exploits from similar CVEs")
-    orchestrator.add_node("docker_launch", "Docker Launch", "runtime", "Launch target in Docker")
-    orchestrator.add_node("dynamic_test", "Dynamic Testing", "testing", "Test all exploits against live target")
-    orchestrator.add_node("validation", "Validation", "validation", "Confirm vulnerabilities with evidence")
     orchestrator.add_node(
         "fp_review",
         "False-Positive Review",
@@ -735,13 +784,26 @@ def build_deep_scan(
         "Independent adversarial FP confirmation and severity re-analysis",
     )
     orchestrator.add_node("reporting", "Deep Report", "report", "Comprehensive report with all findings")
-    
+
     # Linear pipeline
-    nodes = ["recon", "static_analysis", "kb_matching", "exploit_dev", 
-             "zeroday_synthesis", "docker_launch", "dynamic_test", "validation",
-             "fp_review", "reporting"]
-    
+    nodes = ["recon", "static_analysis", "kb_matching"]
+    if use_research:
+        orchestrator.add_node(
+            "web_research",
+            "Autonomous Web Research",
+            "research",
+            "Internet research: NVD advisories + public PoC hunting",
+        )
+        nodes.append("web_research")
+    nodes += ["exploit_dev", "zeroday_synthesis"]
+    if use_docker:
+        orchestrator.add_node("docker_launch", "Docker Launch", "runtime", "Launch target in Docker")
+        orchestrator.add_node("dynamic_test", "Dynamic Testing", "testing", "Test all exploits against live target")
+        orchestrator.add_node("validation", "Validation", "validation", "Confirm vulnerabilities with evidence")
+        nodes += ["docker_launch", "dynamic_test", "validation"]
+    nodes += ["fp_review", "reporting"]
+
     for i in range(len(nodes) - 1):
         orchestrator.add_edge(nodes[i], nodes[i + 1])
-    
+
     return orchestrator

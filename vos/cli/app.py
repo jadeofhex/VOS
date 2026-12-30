@@ -50,12 +50,17 @@ def show_banner():
 
 @app.callback()
 def callback():
-    """VOS - Autonomous Source-Code Security Research Platform."""
+    """VOS - Autonomous Source-Code Security Research Platform.
+
+    With no arguments, VOS opens the Metasploit-style interactive console:
+    /target sets the target, the guided setup picks scan intensity and
+    capabilities, and the engine runs the full autonomous engagement.
+    """
     if len(sys.argv) == 1:
-        # Launch interactive CLI by default
-        from vos.cli.interactive import main
-        main()
-        return
+        from vos.console import VOSConsole
+
+        VOSConsole().run()
+        raise typer.Exit()
 
 
 @app.command()
@@ -1329,11 +1334,11 @@ def probe_cmd(
 
 
 def main():
-    """Main entry point."""
-    # If no arguments, launch new interactive CLI
+    """Main entry point: bare `vos` opens the Metasploit-style console."""
     if len(sys.argv) == 1:
-        from vos.cli.interactive import main as interactive_main
-        interactive_main()
+        from vos.console import VOSConsole
+
+        VOSConsole().run()
     else:
         app()
 

@@ -1,10 +1,12 @@
 """LLM router for provider selection and fallback."""
 
 import logging
+from dataclasses import asdict
 from typing import Optional
 
 from vos.config import get_config
 from vos.llm.base import LLMProvider, LLMResponse
+from vos.llm.cache import LLMCache
 from vos.llm.registry import get_registry
 
 logger = logging.getLogger(__name__)
@@ -17,6 +19,30 @@ class LLMRouter:
         self.config = get_config()
         self.registry = get_registry()
         self._providers: dict[str, LLMProvider] = {}
+        self._cache: Optional[LLMCache] = None
+        # Cumulative token accounting for this router instance. The shared
+        # on-disk cache also tracks cross-run savings (see cache_stats()).
+        self.token_stats = {
+            "calls": 0,
+            "provider_calls": 0,
+            "tokens": 0,
+            "cache_hits": 0,
+            "tokens_saved": 0,
+        }
+
+    def _get_cache(self) -> Optional[LLMCache]:
+        """Lazy, config-driven response cache (llm.cache_enabled=false -> None)."""
+        if self._cache is None:
+            try:
+                if not self.config.get("llm.cache_enabled", True):
+                    self._cache = False  # type: ignore[assignment]
+                    return None
+                ttl_days = int(self.config.get("llm.cache_ttl_days", 90))
+                self._cache = LLMCache(ttl_days=ttl_days)
+            except Exception as exc:
+                logger.debug(f"[LLM] response cache unavailable: {exc}")
+                self._cache = False  # type: ignore[assignment]
+        return self._cache or None
 
     def _load_providers(self):
         """Load configured providers from config."""
@@ -109,8 +135,48 @@ class LLMRouter:
                     ordered_names.append(name)
             candidates = [self._providers[name] for name in ordered_names]
 
+        self.token_stats["calls"] += 1
+
+        use_cache = bool(kwargs.pop("use_cache", True))
+        cache = self._get_cache() if use_cache else None
+
         last_error: Optional[Exception] = None
         for selected_provider in candidates:
+            cache_key = None
+            if cache is not None:
+                try:
+                    cache_key = cache.make_key(
+                        prompt=prompt,
+                        system_prompt=system_prompt,
+                        max_tokens=max_tokens,
+                        temperature=temperature,
+                        provider=selected_provider.provider_name,
+                        model=getattr(selected_provider, "model", ""),
+                    )
+                    hit = cache.get(cache_key)
+                except Exception as exc:
+                    logger.debug(f"[LLM] cache lookup failed: {exc}")
+                    hit = None
+                if hit:
+                    try:
+                        cached_response = LLMResponse(**hit)
+                    except TypeError:
+                        cached_response = None
+                    if cached_response is not None:
+                        self.token_stats["cache_hits"] += 1
+                        saved = int(hit.get("tokens_used") or 0) or (
+                            len(str(hit.get("content", ""))) // 4
+                        )
+                        self.token_stats["tokens_saved"] += saved
+                        try:
+                            cache.record_savings(saved)
+                        except Exception:
+                            pass
+                        logger.info(
+                            f"[LLM] cache hit ({selected_provider.provider_name}) "
+                            f"— {saved} tokens saved"
+                        )
+                        return cached_response
             try:
                 response = await selected_provider.generate(
                     prompt=prompt,
@@ -125,6 +191,24 @@ class LLMRouter:
                     raise RuntimeError(
                         f"Provider {selected_provider.provider_name} returned empty content"
                     )
+                self.token_stats["provider_calls"] += 1
+                tokens = int(getattr(response, "tokens_used", 0) or 0) or (
+                    len(response.content) // 4
+                )
+                self.token_stats["tokens"] += tokens
+                if getattr(response, "finish_reason", "") == "length":
+                    logger.warning(
+                        "[LLM] completion truncated by max_tokens "
+                        f"({tokens} tokens, provider "
+                        f"{selected_provider.provider_name}) — structured "
+                        "JSON parsers may reject it; consider a larger "
+                        "max_tokens for this call"
+                    )
+                if cache_key is not None and cache is not None:
+                    try:
+                        cache.put(cache_key, asdict(response))
+                    except Exception as exc:
+                        logger.debug(f"[LLM] cache store failed: {exc}")
                 return response
             except Exception as e:
                 last_error = e
@@ -174,6 +258,17 @@ class LLMRouter:
         if not self._providers:
             self._load_providers()
         return list(self._providers.keys())
+
+    def cache_stats(self) -> dict:
+        """Token accounting + response-cache stats (console /status view)."""
+        stats = dict(self.token_stats)
+        cache = self._get_cache()
+        if cache is not None:
+            try:
+                stats["cache"] = cache.stats()
+            except Exception:
+                pass
+        return stats
 
     def get_provider(self, name: str):
         """Get a specific provider instance."""
