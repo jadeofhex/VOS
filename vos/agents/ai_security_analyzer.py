@@ -112,6 +112,62 @@ class ConfirmedVulnerability:
     http_response: dict
 
 
+_CXX_TEMPLATE_RE = re.compile(r'^\s*template\s*<')
+_CXX_CTRL_RE = re.compile(
+    r'^\s*(if|for|while|switch|catch|do|else|return|using|typedef|struct|'
+    r'class|enum|union|namespace|extern|public|private|protected)\b'
+)
+
+
+def _extract_cxx_function(lines: list[str], idx: int) -> Optional[str]:
+    """Brace-matched C/C++ function extraction around a matched line.
+
+    The old regex backward-scan had no C++ patterns: for a match inside
+    ``template<typename Stream> void Unserialize(Stream& s_) { ... }`` it
+    wandered up to 80 lines and extracted the WRONG neighboring function
+    (observed live against firo's addrman.h/bignum.h). This walks back to
+    the signature line (skipping declarations ending in ';', control
+    statements, and comments), includes an immediately preceding
+    ``template<...>`` line, then brace-matches forward to the closing
+    brace. Returns None when the match is not inside a C++-style function
+    definition (caller falls back to the generic extractor).
+    """
+    if not (0 <= idx < len(lines)):
+        return None
+    start = None
+    for i in range(idx, max(-1, idx - 8), -1):
+        cand = lines[i].strip()
+        if not cand or cand.startswith(("//", "/*", "*", "#", "}")):
+            continue
+        if (
+            "(" in cand
+            and not cand.endswith(";")
+            and not _CXX_CTRL_RE.match(cand)
+        ):
+            start = i
+            break
+    if start is None:
+        return None
+    # Include immediately preceding template<...> line(s).
+    head = start
+    j = start - 1
+    while j >= 0 and _CXX_TEMPLATE_RE.match(lines[j]):
+        head = j
+        j -= 1
+    # Brace-match forward from the signature.
+    depth = 0
+    opened = False
+    for i in range(head, min(len(lines), head + 200)):
+        depth += lines[i].count('{') - lines[i].count('}')
+        if '{' in lines[i]:
+            opened = True
+        if opened and depth <= 0:
+            extracted = '\n'.join(lines[head:i + 1])
+            # The matched line must be inside the extraction.
+            return extracted if idx <= i else None
+    return None
+
+
 class AISecurityAnalyzer(Agent):
     """AI-Powered Security Analyzer.
     
@@ -560,6 +616,26 @@ class AISecurityAnalyzer(Agent):
             score += 40
         if any(part in {"data", "lib", "libs", "public", "frontend"} for part in parts_lower):
             score += 15
+        # Crypto-node / systems attack surface (Bitcoin-family codebases, RPC
+        # services): surface code ranks above docs and vendored libraries, so
+        # the discovery cap spends its budget on real target logic.
+        surface_tokens = (
+            "rpc", "wallet", "protocol", "serial", "transaction", "consensus",
+            "validat", "miner", "pow", "key", "crypto", "script", "arith",
+            "base58", "bip", "masternode", "llmq", "addrman", "main",
+        )
+        hits = sum(1 for tok in surface_tokens if tok in rel or tok in name)
+        score -= min(hits * 6, 24)
+        if any(
+            part in {
+                "doc", "docs", "contrib", "share", "cmake", "depends", "bench",
+                "secp256k1", "univalue", "leveldb", "crc32c", "fastcsv",
+                "tinyformat", "utplist", "qa", "ci", "build-aux",
+                "maintainer-tools", "snap",
+            }
+            for part in parts_lower
+        ):
+            score += 25
         return score
 
     async def _discover_code(self):
@@ -675,7 +751,9 @@ class AISecurityAnalyzer(Agent):
             try:
                 prompt = self._build_analysis_prompt(chunk)
                 response = await asyncio.wait_for(
-                    self.llm.generate(prompt),
+                    # Structured JSON analysis needs room beyond the
+                    # provider's reasoning-model floor (truncation kills parse).
+                    self.llm.generate(prompt, max_tokens=8192),
                     timeout=self.llm_analysis_timeout,
                 )
                 text = self._response_text(response)
@@ -816,6 +894,10 @@ Be thorough and consider both obvious and subtle vulnerabilities. If you find no
             'broken authentication': 'CWE-287',
             'jwt': 'CWE-347',
             'race condition': 'CWE-362',
+            'cpp memory safety': 'CWE-120',
+            'format string': 'CWE-134',
+            'untrusted numeric parsing': 'CWE-190',
+            'hardcoded secret': 'CWE-798',
         }
         return cwe_map.get(vuln_type.lower(), 'CWE-20')
 
@@ -859,6 +941,26 @@ Be thorough and consider both obvious and subtle vulnerabilities. If you find no
             r'fetch\(\s*(req\.|request\.)',
             r'axios\.(get|post)\([^\n]*(req\.|request\.)',
         ],
+        # --- C/C++ systems pack: prefilter candidates for the LLM deep pass.
+        # These are triage signals, not verdicts — reasoning decides relevance.
+        'cpp memory safety': [
+            r'\bstrcpy\s*\(',
+            r'\bstrcat\s*\(',
+            r'\bsprintf\s*\(',
+            r'\bvsprintf\s*\(',
+            r'\balloca\s*\(',
+            r'\bmemcpy\s*\([^;\n]*\b(len|size|length|n)\w*\b[^;\n]*\)',
+        ],
+        'format string': [
+            r'\b(w?printf|vprintf)\s*\(\s*[a-zA-Z_][\w.\[>\-]*\s*\)',
+        ],
+        'untrusted numeric parsing': [
+            r'\b(atoi|atol|atoll|strtoul|strtol|strtoll)\s*\(',
+        ],
+        'hardcoded secret': [
+            r'(private[_ ]?key|secret[_ ]?key|passphrase|master[_ ]?key)'
+            r'\s*[=:]\s*["\'][^"\']{8,}["\']',
+        ],
     }
     VULN_SEVERITY = {
         'sql injection': 'high',
@@ -867,6 +969,10 @@ Be thorough and consider both obvious and subtle vulnerabilities. If you find no
         'path traversal': 'medium',
         'unsafe deserialization': 'high',
         'ssrf': 'high',
+        'cpp memory safety': 'high',
+        'format string': 'high',
+        'untrusted numeric parsing': 'medium',
+        'hardcoded secret': 'high',
     }
 
     def _pattern_match(self, chunk: CodeChunk) -> list[VulnerabilityLead]:
@@ -921,9 +1027,17 @@ Be thorough and consider both obvious and subtle vulnerabilities. If you find no
 
     @staticmethod
     def _extract_function_from_chunk(chunk: CodeChunk, line_number: int) -> str:
-        """Extract the enclosing function body from the chunk."""
+        """Extract the enclosing function body from the chunk.
+
+        C/C++ definitions get brace-matched extraction (templates, signature
+        lines without a trailing brace, statement bodies); everything else
+        falls back to the original regex backward-scan.
+        """
         lines = chunk.code.split('\n')
         idx = max(0, min(line_number - chunk.start_line, len(lines) - 1))
+        cxx = _extract_cxx_function(lines, idx)
+        if cxx:
+            return cxx
         start = idx
         func_re = re.compile(
             r'\b(function\s+\w+|def\s+\w+|const\s+\w+\s*=|let\s+\w+\s*=|'
@@ -1068,7 +1182,9 @@ Be thorough and consider both obvious and subtle vulnerabilities. If you find no
             async def exploit_one(lead: VulnerabilityLead):
                 try:
                     response = await asyncio.wait_for(
-                        self.llm.generate(self._build_exploit_prompt(lead)),
+                        self.llm.generate(
+                            self._build_exploit_prompt(lead), max_tokens=8192
+                        ),
                         timeout=self.llm_exploit_timeout,
                     )
                     exploit = self._parse_exploit(self._response_text(response), lead)

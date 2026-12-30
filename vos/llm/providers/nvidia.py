@@ -102,7 +102,53 @@ class NVIDIAProvider(LLMProvider):
         temperature: float = 0.5,
         **kwargs,
     ) -> LLMResponse:
-        """Generate response using NVIDIA NIM API."""
+        """Generate response using NVIDIA NIM API.
+
+        Self-healing for reasoning models: when hidden reasoning exhausts
+        the whole max_tokens budget (content=null, finish_reason=length),
+        retry once with ``chat_template_kwargs: {"enable_thinking": false}``
+        — documented for Qwen-family models on NIM; models that don't
+        support the kwarg ignore it and the retry simply fails like before.
+        """
+        enable_thinking = kwargs.pop("enable_thinking", None)
+        try:
+            return await self._generate_once(
+                prompt,
+                system_prompt,
+                max_tokens,
+                temperature,
+                enable_thinking=enable_thinking,
+                **kwargs,
+            )
+        except RuntimeError as exc:
+            if (
+                enable_thinking is not False
+                and "exhausted max_tokens on hidden reasoning" in str(exc)
+            ):
+                logger.warning(
+                    "[NVIDIA] hidden reasoning exhausted the token budget; "
+                    "retrying once with enable_thinking=false"
+                )
+                return await self._generate_once(
+                    prompt,
+                    system_prompt,
+                    max_tokens,
+                    temperature,
+                    enable_thinking=False,
+                    **kwargs,
+                )
+            raise
+
+    async def _generate_once(
+        self,
+        prompt: str,
+        system_prompt: Optional[str] = None,
+        max_tokens: Optional[int] = None,
+        temperature: float = 0.5,
+        enable_thinking: Optional[bool] = None,
+        **kwargs,
+    ) -> LLMResponse:
+        """One NIM API attempt (the former generate body)."""
         messages = []
 
         if system_prompt:
@@ -118,6 +164,9 @@ class NVIDIAProvider(LLMProvider):
             "top_p": 1,
             "stream": False,
         }
+        if enable_thinking is False:
+            # NIM forwards this to the model chat template (Qwen family).
+            payload["chat_template_kwargs"] = {"enable_thinking": False}
 
         response = None
         try:

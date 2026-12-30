@@ -125,17 +125,23 @@ def _kb_context(finding: dict) -> str:
     return "\n".join(parts) if parts else "(no KB/ML/research context)"
 
 
+_TOOLING_DEMOTION = 0.3
+
+
 def expected_value(finding: dict) -> float:
     """Expected-value score: impact × confidence × exploitability × verdict.
 
     Uses the deep-think verdict when present, else the prior reasoning
-    hypothesis, else severity alone. Higher = reason/exploit first.
+    hypothesis, else severity alone. Findings in build tooling / QA / CI
+    paths are demoted (their "injection" hits are legitimate tool
+    behavior, not product attack surface). Higher = reason/exploit first.
     """
     dt = finding.get("deep_think") or {}
     verdict = (dt.get("verdict") or {}) if isinstance(dt, dict) else {}
     sev = str(verdict.get("severity") or finding.get("severity") or "medium").lower()
     impact = _IMPACT.get(sev, 2.0)
     vlabel = str(verdict.get("verdict") or "").lower()
+    score: float
     if vlabel:
         try:
             conf = float(verdict.get("confidence", 0.5))
@@ -145,18 +151,35 @@ def expected_value(finding: dict) -> float:
             expl = float(verdict.get("exploitability", 0.5))
         except (TypeError, ValueError):
             expl = 0.5
-        return impact * (0.4 + max(0.0, min(1.0, conf))) * (
-            0.4 + max(0.0, min(1.0, expl))
-        ) * _VERDICT_BONUS.get(vlabel, 0.5)
-    hyp = finding.get("exploit_hypothesis") or {}
-    if isinstance(hyp, dict) and hyp:
-        try:
-            conf = float(hyp.get("confidence", 0.5))
-        except (TypeError, ValueError):
-            conf = 0.5
-        hver = str(hyp.get("verdict") or "").lower()
-        return impact * (0.4 + max(0.0, min(1.0, conf))) * _VERDICT_BONUS.get(hver, 0.5)
-    return impact
+        score = (
+            impact
+            * (0.4 + max(0.0, min(1.0, conf)))
+            * (0.4 + max(0.0, min(1.0, expl)))
+            * _VERDICT_BONUS.get(vlabel, 0.5)
+        )
+    else:
+        hyp = finding.get("exploit_hypothesis") or {}
+        if isinstance(hyp, dict) and hyp:
+            try:
+                conf = float(hyp.get("confidence", 0.5))
+            except (TypeError, ValueError):
+                conf = 0.5
+            hver = str(hyp.get("verdict") or "").lower()
+            score = (
+                impact * (0.4 + max(0.0, min(1.0, conf)))
+                * _VERDICT_BONUS.get(hver, 0.5)
+            )
+        else:
+            score = impact
+    try:
+        from vos.agents.exploit_reasoning import _VENDOR_MARKERS
+
+        path = str(finding.get("file_path", "")).lower()
+        if any(marker in path for marker in _VENDOR_MARKERS):
+            score *= _TOOLING_DEMOTION
+    except Exception:
+        pass
+    return score
 
 
 def rank_by_expected_value(findings: list[dict]) -> list[dict]:
@@ -254,7 +277,7 @@ async def deep_think(
     repo_path: Path | str = ".",
     ecosystem: str = "generic",
     llm: Any = None,
-    timeout: float = 120.0,
+    timeout: float = 180.0,
 ) -> Optional[dict]:
     """Run the four-pass protocol on one finding. Never raises."""
     try:
@@ -301,10 +324,10 @@ async def deep_think(
                 prompt,
                 system_prompt=DEEP_THINK_SYSTEM,
                 temperature=0.2,
-                # The four-pass JSON trace is long; reasoning models can burn
-                # the default 2048-token floor on hidden reasoning and return
-                # truncated (unparseable) JSON. Give visible output room.
-                max_tokens=4096,
+                # The four-pass JSON trace is long; reasoning models burn
+                # hidden-reasoning tokens first (4096 truncates to
+                # content=null on NVIDIA qwen). Give visible output room.
+                max_tokens=8192,
             ),
             timeout=timeout,
         )
@@ -328,7 +351,7 @@ async def deep_think_batch(
     ecosystem: str = "generic",
     llm: Any = None,
     max_concurrent: int = 2,
-    timeout: float = 120.0,
+    timeout: float = 180.0,
     max_findings: int = 12,
 ) -> tuple[list[dict], dict]:
     """Deep-think findings, highest expected value first. Never raises.

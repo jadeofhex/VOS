@@ -1113,6 +1113,14 @@ def god_command(
     target_url: str = typer.Option("", "--url", help="Already-running target URL (skips Docker launch)"),
     target_name: str = typer.Option("", "--name", help="Explicit target name (e.g. juice-shop)"),
     no_docker: bool = typer.Option(False, "--no-docker", help="Disable Docker launch and dynamic testing"),
+    research: bool = typer.Option(
+        False, "--research", "-r",
+        help="Enable the autonomous internet research phase (NVD advisories + public PoC hunting)",
+    ),
+    no_zeroday: bool = typer.Option(
+        False, "--no-zeroday",
+        help="Disable zero-day synthesis even for deep scans",
+    ),
     delete_repo: bool = typer.Option(
         False, "--delete-repo",
         help="Delete the VOS-managed target repository after the assessment",
@@ -1167,7 +1175,11 @@ def god_command(
         console.print("[red]--delete-repo and --keep-repo are mutually exclusive[/red]")
         raise typer.Exit(1)
 
-    engine = VOSEngine(GodModeConfig(use_docker=not no_docker))
+    engine = VOSEngine(GodModeConfig(
+        use_docker=not no_docker,
+        enable_research=research,
+        enable_zero_day=(False if no_zeroday else None),
+    ))
     engine.delete_repo_override = True if delete_repo else (False if keep_repo else None)
     engine.initialize()
     result = asyncio.run(engine.run_engagement(

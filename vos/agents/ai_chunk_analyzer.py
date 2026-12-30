@@ -306,7 +306,12 @@ async def analyze_files_with_ai(
         )
         try:
             response = await asyncio.wait_for(
-                llm.generate(prompt, system_prompt=_ANALYSIS_SYSTEM, temperature=0.1),
+                llm.generate(
+                    prompt,
+                    system_prompt=_ANALYSIS_SYSTEM,
+                    temperature=0.1,
+                    max_tokens=8192,  # structured JSON; reasoning models need headroom
+                ),
                 timeout=timeout,
             )
         except asyncio.TimeoutError:

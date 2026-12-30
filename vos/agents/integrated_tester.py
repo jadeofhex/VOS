@@ -569,6 +569,32 @@ class IntegratedTestingAgent(Agent):
                 "cwe": "CWE-120",
                 "extensions": {".c", ".h", ".cpp", ".cc", ".cxx", ".hpp"},
             },
+            "format_string": {
+                # printf-family call whose format argument is a VARIABLE —
+                # attacker-controlled format strings leak memory / crash.
+                # Literal formats (printf("...", x)) do not match; the
+                # single-identifier shape also keeps fprintf(fp, ...) noise
+                # (comma form) out of the pack.
+                "patterns": [
+                    r"\b(w?printf|vprintf)\s*\(\s*[a-zA-Z_][\w.\[>\-]*\s*\)",
+                ],
+                "exclude_lines": [r"^\s*//", r"^\s*\*"],
+                "severity": "high",
+                "cwe": "CWE-134",
+                "extensions": {".c", ".h", ".cpp", ".cc", ".cxx", ".hpp"},
+            },
+            "untrusted_numeric_parsing": {
+                # atoi/atol/strtol on untrusted input is the classic C++ RPC /
+                # config-parsing bug class: silent truncation, no error signal,
+                # wrap-around on huge values. Triage signal for reasoning.
+                "patterns": [
+                    r"\b(atoi|atol|atoll|strtoul|strtol|strtoll)\s*\(",
+                ],
+                "exclude_lines": [r"^\s*//", r"^\s*\*"],
+                "severity": "medium",
+                "cwe": "CWE-190",
+                "extensions": {".c", ".h", ".cpp", ".cc", ".cxx", ".hpp"},
+            },
             "hardcoded_secret": {
                 # Credential-looking assignments with string-literal values —
                 # JSON/YAML colon form and code `=` form both match. The

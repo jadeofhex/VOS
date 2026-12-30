@@ -96,6 +96,16 @@ def select_graph_kind(scan_type: str, config: "GodModeConfig") -> str:
     return "deep" if zero_day_on else "standard"
 
 
+def _engagement_ecosystem(state: Any) -> str:
+    """Domain ecosystem for reasoning/crafting prompts: solana | crypto | generic."""
+    recon = (getattr(state, "metadata", None) or {}).get("recon", {}) or {}
+    if recon.get("is_solana"):
+        return "solana"
+    if recon.get("is_crypto"):
+        return "crypto"
+    return "generic"
+
+
 def save_zero_day_artifacts(state: Any, poc_dir: Path) -> dict[str, Any]:
     """Persist zero-day exploit artifacts to disk; return their file locations.
 
@@ -139,6 +149,7 @@ def save_zero_day_artifacts(state: Any, poc_dir: Path) -> dict[str, Any]:
             f"- **Buy-amount variant:** {zd.get('buy_amount_variant')}",
             f"- **Source finding:** {zd.get('finding_id', '')}",
             f"- **Origin:** {zd.get('source', 'ai_zero_day')}",
+            f"- **Obfuscation/evasion:** {zd.get('obfuscation') or 'n/a'}",
             "",
             "## Attack scenario",
             "",
@@ -560,7 +571,25 @@ class VOSEngine:
                         }
                 except Exception as sol_exc:
                     logger.warning(f"[HANDLER] Solana recon probe failed: {sol_exc}")
-                
+
+                crypto_info: dict[str, Any] = {}
+                try:
+                    from vos.agents.crypto_target import detect_crypto_target
+                    crypto = detect_crypto_target(repo_path)
+                    if crypto.get("is_crypto"):
+                        crypto_info = {
+                            "is_crypto": True,
+                            "family": crypto.get("family", ""),
+                            "surfaces": crypto.get("surfaces", []),
+                        }
+                        logger.info(
+                            f"[HANDLER] Crypto target detected "
+                            f"(family={crypto.get('family') or '?'}, "
+                            f"surfaces={crypto.get('surfaces')})"
+                        )
+                except Exception as crypto_exc:
+                    logger.warning(f"[HANDLER] Crypto recon probe failed: {crypto_exc}")
+
                 summary.update({
                     "target_path": str(repo_path),
                     "files": metadata.get("total_files", 0),
@@ -570,6 +599,7 @@ class VOSEngine:
                     "routes": len(routes),
                     "endpoints": routes[:200],
                     **solana_info,
+                    **crypto_info,
                 })
                 state.metadata["recon"] = summary
                 logger.info(
@@ -874,11 +904,7 @@ class VOSEngine:
             try:
                 from vos.agents.integrated_tester import generate_exploit_for_vuln
 
-                ecosystem = (
-                    "solana"
-                    if state.metadata.get("recon", {}).get("is_solana")
-                    else "generic"
-                )
+                ecosystem = _engagement_ecosystem(state)
 
                 # --- Deep reasoning: make the engine "think" about each finding
                 # before we spend effort building an exploit for it. This is what
@@ -1456,17 +1482,58 @@ class VOSEngine:
             try:
                 from vos.agents.fp_confirmor import review_draft_report
 
-                ecosystem = (
-                    "solana"
-                    if state.metadata.get("recon", {}).get("is_solana")
-                    else "generic"
-                )
+                ecosystem = _engagement_ecosystem(state)
 
                 # Exploit-to-confirmation: high-signal static leads get real
                 # PoC execution BEFORE adjudication. CONFIRMED survivors join
                 # the review set with their proof attached, so the FP
                 # confirmor debates grounded in executed-exploit evidence.
                 confirm_summary: dict[str, Any] = {}
+
+                # C/C++ leads: synthesize standalone PoC harnesses so the
+                # confirmation loop can COMPILE AND EXECUTE target-derived
+                # code with sanitizers. Full builds of large C++ targets are
+                # infeasible on research hosts, so harnesses embed the
+                # extracted function plus minimal stubs (LLM-authored).
+                try:
+                    from vos.agents.cpp_harness import has_cpp_toolchain
+                    from vos.agents.confirmation_agent import generate_cpp_harness
+
+                    if has_cpp_toolchain() and self._last_scan_type != "quick":
+                        cpp_exts = (".cpp", ".c", ".cc", ".cxx", ".h", ".hpp")
+                        severity_rank = {
+                            "critical": 0, "high": 1, "medium": 2, "low": 3,
+                        }
+                        cpp_candidates = [
+                            f for f in state.static_findings
+                            if not f.get("cpp_harness_source")
+                            and not f.get("confirmation")
+                            and str(f.get("status") or "")
+                            not in ("confirmed", "not_exploitable", "error")
+                            and str(f.get("file_path", "")).endswith(cpp_exts)
+                        ]
+                        cpp_candidates.sort(
+                            key=lambda f: severity_rank.get(
+                                str(f.get("severity", "")).lower(), 4
+                            )
+                        )
+                        synthesized = 0
+                        for finding in cpp_candidates[:3]:
+                            source = await generate_cpp_harness(
+                                finding, Path(state.target_path)
+                            )
+                            if source:
+                                finding["cpp_harness_source"] = source
+                                synthesized += 1
+                        confirm_summary["cpp_harnesses_synthesized"] = synthesized
+                        if synthesized:
+                            logger.info(
+                                f"[HANDLER] Synthesized {synthesized} standalone "
+                                f"C++ PoC harness(es) for compiled confirmation"
+                            )
+                except Exception as cpp_exc:
+                    logger.warning(f"[HANDLER] C++ harness synthesis failed: {cpp_exc}")
+
                 try:
                     from vos.agents.confirmation_agent import (
                         HARNESS_DIRNAME,
@@ -1528,7 +1595,11 @@ class VOSEngine:
                                 "payload": "",
                                 "headers": {},
                                 "runner": "confirmation_agent",
-                                "test_filename": f"{HARNESS_DIRNAME}/main.go",
+                                "test_filename": (
+                                    f"{HARNESS_DIRNAME}/harness.cpp"
+                                    if finding.get("cpp_harness_source")
+                                    else f"{HARNESS_DIRNAME}/main.go"
+                                ),
                                 "test_source": "",
                             },
                             "http_response": {
@@ -2255,7 +2326,7 @@ class VOSEngine:
             try:
                 repo_path = Path(state.target_path)
                 is_solana = bool(state.metadata.get("recon", {}).get("is_solana"))
-                ecosystem = "solana" if is_solana else "generic"
+                ecosystem = _engagement_ecosystem(state)
 
                 open_findings = [
                     f for f in state.static_findings

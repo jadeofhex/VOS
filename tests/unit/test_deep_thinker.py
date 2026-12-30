@@ -101,6 +101,21 @@ class TestExpectedValue(unittest.TestCase):
     def test_rank_never_raises_on_junk(self):
         self.assertEqual(len(dt.rank_by_expected_value([None, "junk", {}])), 3)
 
+    def test_tooling_paths_demoted(self):
+        # qa/contrib/CI "injection" hits are legitimate tool behavior — they
+        # must never outrank product-code findings of equal severity.
+        qa = {"id": "q", "severity": "critical", "file_path": "/repo/qa/rpc-tests/x.py"}
+        src = {"id": "s", "severity": "critical", "file_path": "/repo/src/rpc/misc.cpp"}
+        self.assertLess(dt.expected_value(qa), dt.expected_value(src))
+        # Even a deep-think "exploitable" verdict in tooling stays demoted.
+        verdict = {"verdict": {"verdict": "exploitable", "confidence": 0.9,
+                               "exploitability": 0.9, "severity": "critical"}}
+        qa["deep_think"] = verdict
+        src["deep_think"] = verdict
+        self.assertLess(dt.expected_value(qa), dt.expected_value(src))
+        ranked = dt.rank_by_expected_value([qa, src])
+        self.assertEqual(ranked[0]["id"], "s")
+
 
 class TestDeepThinkCalls(unittest.TestCase):
     def test_deep_think_single(self):

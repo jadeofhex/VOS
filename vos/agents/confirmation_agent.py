@@ -39,6 +39,8 @@ import shutil
 from pathlib import Path
 from typing import Any, Optional
 
+from vos.agents.cpp_harness import has_cpp_toolchain, run_cpp_harness
+
 logger = logging.getLogger(__name__)
 
 MAX_CONFIRMATIONS = 3
@@ -164,6 +166,57 @@ func run() int {
 '''
 
 
+def _normalize_code_lines(code: str) -> list[str]:
+    """Strip comments and all whitespace; return comparable code lines."""
+    text = code or ""
+    text = re.sub(r"/\*.*?\*/", " ", text, flags=re.S)
+    text = re.sub(r"//[^\n]*", " ", text)
+    lines = [re.sub(r"\s+", "", ln) for ln in text.splitlines()]
+    return [
+        ln for ln in lines
+        if ln and ln not in ("{", "}", "{}", "};", ");", "{\n")
+    ]
+
+
+def harness_embeds_target(lead: dict, source: str) -> tuple[bool, str]:
+    """Deterministic fidelity gate for LLM-authored C/C++ harnesses.
+
+    Harness authors sometimes fabricate "simplified" stand-ins for the
+    flagged function and then "confirm" a crash in their own fabrication
+    (observed live: an unbounded ``char ip[16]`` stub overflow confirmed
+    against addrman.h, whose real code is format-validated and bounded).
+    A sanitizer hit only counts as target-derived evidence when the
+    harness actually contains the target's real flagged lines.
+
+    Returns ``(ok, detail)``; never raises.
+    """
+    try:
+        # Anchor on the RICHER target source: a lone signature line in
+        # vulnerable_code is shared by real and fabricated harnesses alike,
+        # so full_function (>= 3 normalized lines) is the fidelity anchor
+        # whenever the extractor produced a real body.
+        fn_lines = _normalize_code_lines(str(lead.get("full_function") or ""))
+        vc_lines = _normalize_code_lines(str(lead.get("vulnerable_code") or ""))
+        if len(fn_lines) >= 3:
+            target_lines, origin = fn_lines, "full_function"
+        elif vc_lines:
+            target_lines, origin = vc_lines, "vulnerable_code"
+        else:
+            target_lines, origin = fn_lines, "full_function"
+        if not target_lines:
+            return False, "no target code available to verify harness fidelity"
+        norm_source = re.sub(r"\s+", "", source or "")
+        hits = sum(1 for ln in target_lines if ln in norm_source)
+        ratio = hits / len(target_lines)
+        detail = (
+            f"harness embeds {hits}/{len(target_lines)} normalized "
+            f"{origin} lines ({ratio:.0%})"
+        )
+        return ratio >= 0.6, detail
+    except Exception as exc:
+        return False, f"fidelity check failed: {exc}"
+
+
 def _module_import_path(target_path: Path) -> Optional[str]:
     """Extract the module path and derive the backup package import."""
     go_mod = target_path / "go.mod"
@@ -199,6 +252,10 @@ def is_go_module(target_path: Path | str) -> bool:
 
 def harness_for_lead(lead: dict, target_path: Path | str) -> Optional[str]:
     """Return the harness name matching this lead, or None."""
+    # C/C++ leads carry a synthesized standalone harness source: compile and
+    # execute it with sanitizers (works without a full target build).
+    if str(lead.get("cpp_harness_source") or "").strip():
+        return "cpp_standalone_harness"
     if not is_go_module(target_path):
         return None
     if str(lead.get("vuln_id") or "") != "path_traversal":
@@ -347,6 +404,52 @@ async def confirm_lead(
         verdict["reason"] = "no confirmation harness for this lead class"
         return verdict
 
+    if verdict["harness"] == "cpp_standalone_harness":
+        source = str(lead.get("cpp_harness_source"))
+        # Fidelity gate FIRST: a crash in fabricated stand-in code is not
+        # target-derived evidence and must never be confirmed.
+        embeds_ok, embed_detail = harness_embeds_target(lead, source)
+        verdict["fidelity"] = embed_detail
+        if not embeds_ok:
+            verdict["status"] = STATUS_UNTESTED
+            verdict["reason"] = (
+                "harness rejected — does not embed target code verbatim "
+                f"(stub artifact): {embed_detail}"
+            )
+            return verdict
+        run = await run_cpp_harness(source, target_path=target, timeout=timeout)
+        verdict["harness_output_tail"] = run["output"][-2000:]
+        if run["build_error"]:
+            verdict["reason"] = f"harness build failed: {run['build_error'][:300]}"
+            return verdict
+        if run["error"]:
+            verdict["reason"] = run["error"]
+            return verdict
+        parsed = _parse_output(run["output"])
+        if run.get("sanitizer_crash"):
+            verdict["status"] = STATUS_CONFIRMED
+            verdict["reason"] = (
+                "sanitizer demonstrated memory-safety impact on target-derived code"
+            )
+            verdict["evidence"].append(
+                f"sanitizer: {run.get('sanitizer_summary') or 'crash observed'}"
+            )
+            verdict["evidence"].extend(parsed["markers"][:3])
+        elif parsed["confirmed"]:
+            verdict["status"] = STATUS_CONFIRMED
+            verdict["reason"] = "harness demonstrated impact (VOS_POC_CONFIRMED)"
+            verdict["evidence"].extend(parsed["markers"][:3])
+        elif parsed["dismissed"]:
+            verdict["status"] = STATUS_DISMISSED
+            verdict["reason"] = (
+                "harness ran cleanly; exploitability disproved on target-derived code"
+            )
+        else:
+            verdict["reason"] = (
+                f"harness ran but printed no verdict marker (exit={run['exit_code']})"
+            )
+        return verdict
+
     if verdict["harness"] == "go_module_sink_path_write":
         source = _instantiate_template(target)
         if not source:
@@ -411,3 +514,121 @@ async def confirm_leads(
             verdict["status"], verdict.get("reason", "")[:80],
         )
     return verdicts, summary
+
+
+# =============================================================================
+# C/C++ harness synthesis
+# =============================================================================
+
+_CPP_HARNESS_SYSTEM = (
+    "You are VOS's PoC harness author for C/C++ targets. You write STANDALONE, "
+    "compilable C++17 harnesses that build with g++ -std=c++17 "
+    "-fsanitize=address,undefined using ONLY the C++ standard library. You "
+    "never fabricate results: the harness prints machine-readable markers "
+    "based on what actually happens when it runs."
+)
+
+_CPP_HARNESS_PROMPT = """\
+Write a STANDALONE C++17 harness that tests the flagged code path for real.
+
+TARGET: {repo_name}
+FINDING: {vuln_name} ({vuln_id})   CWE: {cwe}
+LOCATION: {file_path}:{line_number}   FUNCTION: {function_name}
+
+VULNERABLE CODE:
+```cpp
+{vulnerable_code}
+```
+
+FULL FUNCTION CONTEXT:
+```cpp
+{full_function}
+```
+
+ANALYST NOTE:
+{why_vulnerable}
+
+HARNESS RULES:
+1. Embed the target function's code VERBATIM — do NOT rewrite, simplify,
+   "fix", bound, or replace its logic in any way. Stubs may only provide
+   the surrounding types/dependencies the target uses; each stub carries a
+   "// STUB:" comment and must never stand in for or alter the logic under
+   test. If you CANNOT embed the real target code faithfully (definitions
+   you cannot stub safely), respond with exactly one line:
+   // STUB_INCOMPLETE: <what was missing>
+   — and nothing else. A faithful harness on hard code beats a fabricated
+   one on easy code, every time.
+2. main() must:
+   a. run a benign sanity input first and print "VOS_POC_SANITY_OK <detail>",
+   b. then feed HOSTILE inputs (overlong strings, negative/huge numbers,
+      malformed or truncated serialization, boundary values, embedded NULs),
+   c. print "VOS_POC_CONFIRMED <detail>" if a hostile input causes the harmful
+      effect (buffer overflow, crash, corruption, secret/amount corruption),
+      else print "VOS_POC_NOT_EXPLOITABLE <detail>".
+3. Standard library only — NO boost/openssl/external deps; do NOT #include
+   target headers; stub what you need.
+4. The harness compiles with: g++ -std=c++17 -O0 -g -fsanitize=address,undefined
+5. Respond with ONLY the harness source code — no markdown fences, no prose.
+"""
+
+
+async def generate_cpp_harness(
+    lead: dict,
+    repo_path: Path | str = ".",
+    llm: Any = None,
+    timeout: float = 240.0,
+) -> Optional[str]:
+    """LLM-synthesize a standalone C++ PoC harness for one C/C++ lead.
+
+    Returns the harness source (or None). Never raises — build/run failures
+    happen downstream in the confirmation loop and mark the lead UNTESTED.
+    """
+    try:
+        if not has_cpp_toolchain():
+            logger.debug("[CONFIRM] cpp harness skipped: no g++ toolchain")
+            return None
+        if llm is None:
+            from vos.llm.router import LLMRouter
+
+            llm = LLMRouter()
+        repo = Path(repo_path)
+        prompt = _CPP_HARNESS_PROMPT.format(
+            repo_name=repo.name,
+            vuln_name=lead.get("vuln_name") or lead.get("vuln_id") or "unknown",
+            vuln_id=lead.get("vuln_id", "unknown"),
+            cwe=lead.get("cwe", "N/A"),
+            file_path=lead.get("file_path", "?"),
+            line_number=lead.get("line_number", 0),
+            function_name=lead.get("function_name", "?"),
+            vulnerable_code=(lead.get("vulnerable_code") or "").strip()[:2500],
+            full_function=(lead.get("full_function") or "").strip()[:4000],
+            why_vulnerable=(lead.get("why_vulnerable") or "(none)")[:600],
+        )
+        response = await asyncio.wait_for(
+            llm.generate(
+                prompt,
+                system_prompt=_CPP_HARNESS_SYSTEM,
+                temperature=0.2,
+                # Harness source is long; hidden reasoning eats the budget
+                # first on NVIDIA reasoning models — 8192 keeps content whole.
+                max_tokens=8192,
+            ),
+            timeout=timeout,
+        )
+        text = getattr(response, "content", None)
+        if not isinstance(text, str):
+            text = str(response or "")
+        text = text.strip()
+        if text.startswith("```"):
+            text = re.sub(r"^```(?:c\+\+|cpp)?\s*", "", text)
+            text = re.sub(r"\s*```$", "", text)
+        if text.startswith("// STUB_INCOMPLETE"):
+            logger.info(f"[CONFIRM] harness author declined: {text[:160]}")
+            return None
+        if "int main" not in text or "VOS_POC_" not in text:
+            logger.debug("[CONFIRM] cpp harness response lacked main()/markers")
+            return None
+        return text
+    except Exception as exc:
+        logger.warning(f"[CONFIRM] cpp harness synthesis failed: {exc}")
+        return None
